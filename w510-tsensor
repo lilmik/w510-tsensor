@@ -1,0 +1,200 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+name=w510-tsensor
+version=0.2.0
+module=w510_tsensor
+root=/var/lib/$name
+kernel=$(uname -r)
+unit=/etc/systemd/system/$name.service
+ctl=/usr/local/sbin/$name
+fail() { echo "$*" >&2; exit 1; }
+
+check_board() {
+    local d=/sys/class/dmi/id
+    [[ $(uname -m) == aarch64 && $(<"$d/product_name") == HUAWEIPGU-WBY0 &&
+       $(<"$d/board_name") == HUAWEIPGU-WBY0-PCB &&
+       $(<"$d/product_version") == D1070 && $(<"$d/bios_version") == 1.11 &&
+       $(</sys/devices/system/cpu/cpu0/regs/identification/midr_el1) == 0x00000000481fd010 ]] ||
+        fail 'Unsupported W510 / BIOS / CPU. No hardware access.'
+}
+detect_mode() {
+    local p
+    for p in /usr/src /var/lib/dkms "/lib/modules/$kernel"; do
+        if findmnt -T "$p" -no VFS-OPTIONS | grep -Eq '(^|,)ro(,|$)'; then
+            echo private
+            return
+        fi
+    done
+    echo system
+}
+configure() {
+    opts=()
+    if [[ $mode == private ]]; then
+        source_dir=$root/src/$name-$version
+        tree=$root/state
+        opts=(--sourcetree "$root/src" --dkmstree "$tree" --installtree "$root/modules"
+              --kernelsourcedir "/lib/modules/$kernel/build")
+    elif [[ $mode == system ]]; then
+        source_dir=/usr/src/$name-$version
+        tree=/var/lib/dkms
+    else
+        fail 'Unknown DKMS mode'
+    fi
+}
+run_dkms() {
+    local action=$1
+    shift
+    dkms "$action" -m "$name" -v "$version" "${opts[@]}" "$@"
+}
+find_ko() {
+    if [[ $mode == system ]]; then
+        modinfo -k "$kernel" -F filename "$module" 2>/dev/null || true
+    else
+        local files=()
+        shopt -s nullglob
+        files=("$tree/$name/$version/$kernel"/*/module/"$module".ko*)
+        if ((${#files[@]} == 1)); then printf '%s\n' "${files[0]}"; fi
+    fi
+}
+build() {
+    local headers=/lib/modules/$kernel/build
+    ko=$(find_ko)
+    if [[ -z $ko || ! -f $ko ]]; then
+        [[ -f $headers/Makefile ]] || fail "Missing linux-headers-$kernel"
+        if [[ $mode == private ]]; then
+            mkdir -p "$tree" "$root/modules/$kernel"
+            if [[ ! -L $root/modules/$kernel/build ]]; then
+                ln -s "$headers" "$root/modules/$kernel/build"
+            fi
+        fi
+        if [[ ! -e $tree/$name/$version/source ]]; then run_dkms add -k "$kernel"; fi
+        if [[ $mode == system ]]; then
+            run_dkms install -k "$kernel" -j 4
+        else
+            run_dkms build -k "$kernel" -j 4
+        fi
+        ko=$(find_ko)
+    fi
+    [[ -f $ko && $(modinfo -F name "$ko") == "$module" &&
+       $(modinfo -F version "$ko") == "$version" &&
+       $(modinfo -F vermagic "$ko") == "$kernel "* ]] || fail "Bad DKMS output: $ko"
+    echo "$mode DKMS: $ko"
+}
+reading() {
+    local d val
+    for d in /sys/class/hwmon/hwmon*; do
+        [[ -r $d/name && $(<"$d/name") == w510_cpu ]] || continue
+        val=$(cat "$d/temp1_input") || return 1
+        [[ $val =~ ^-?[0-9]+$ ]] || return 1
+        echo "$d/temp1_input = $val mC"
+        return 0
+    done
+    return 1
+}
+start() {
+    check_board
+    [[ ! -e $root/load-pending ]] || fail 'Review previous interrupted load first'
+    build
+    if [[ -d /sys/module/$module ]]; then
+        if [[ $(cat "/sys/module/$module/srcversion") == "$(modinfo -F srcversion "$ko")" ]]; then
+            reading
+            return
+        fi
+        [[ $(cat "/sys/module/$module/srcversion") == 3D7A702A68FEEFC6CCB6708 ]] ||
+            fail 'Unknown loaded driver. Unload it manually before installation.'
+        rmmod "$module"
+    fi
+    touch "$root/load-pending"
+    sync -f "$root/load-pending"
+    local -a loader=(insmod "$ko")
+    if [[ $mode == system ]]; then loader=(modprobe "$module"); fi
+    if ! "${loader[@]}" allow_mmio=1; then
+        unlink "$root/load-pending"
+        fail 'Module load failed; check the kernel log and Secure Boot policy.'
+    fi
+    if ! reading; then
+        rmmod "$module"
+        unlink "$root/load-pending"
+        fail 'Temperature unavailable'
+    fi
+    unlink "$root/load-pending"
+}
+check() {
+    check_board
+    for tool in findmnt dkms gcc make modinfo insmod rmmod systemctl; do
+        command -v "$tool" >/dev/null || fail "Missing: $tool"
+    done
+    [[ -f /lib/modules/$kernel/build/Makefile ]] || fail "Missing linux-headers-$kernel"
+    echo "Board OK. Kernel $kernel. DKMS mode: $(detect_mode)"
+}
+install_driver() {
+    check
+    local base
+    base=$(dirname "$(realpath "$0")")
+    if [[ ! -e $root/mode ]]; then
+        mode=$(detect_mode)
+        configure
+        for p in "$ctl" "$unit" "$root" "$source_dir" "$tree/$name"; do
+            [[ ! -e $p && ! -L $p ]] || fail "Refusing to overwrite $p"
+        done
+        install -d -m 0755 "$root"
+        printf '%s\n' "$mode" > "$root/mode"
+        printf '%s\n' "$version" > "$root/version"
+    else
+        load_config
+    fi
+    install -d -m 0755 "$source_dir"
+    install -m 0644 "$base"/src/{Makefile,dkms.conf,hip08.c,hip08_temp.h,w510_hwmon.c,w510_hwmon.h} "$source_dir/"
+    install -Dm 0755 "$base/w510-tsensor" "$ctl"
+    install -m 0644 "$base/w510-tsensor.service" "$unit"
+    systemctl daemon-reload
+    systemctl start "$name.service"
+    systemctl is-active --quiet "$name.service" || fail 'Autostart blocked. Check load-pending and boot parameters.'
+    reading
+    systemctl enable "$name.service"
+    systemctl is-enabled "$name.service"
+}
+load_config() {
+    [[ -f $root/version && $(<"$root/version") == "$version" ]] || fail 'Not installed or version mismatch'
+    mode=$(<"$root/mode")
+    configure
+}
+remove_driver() {
+    load_config
+    if [[ -f $unit ]]; then
+        systemctl disable --now "$name.service"
+    fi
+    if [[ $mode == system && -e $tree/$name/$version/source ]]; then
+        run_dkms remove --all
+    fi
+    if [[ $mode == system && -d $source_dir ]]; then
+        for item in Makefile dkms.conf hip08.c hip08_temp.h w510_hwmon.c w510_hwmon.h; do
+            if [[ -f $source_dir/$item ]]; then unlink "$source_dir/$item"; fi
+        done
+        rmdir "$source_dir"
+    fi
+    for file in "$unit" "$ctl"; do
+        if [[ -f $file ]]; then unlink "$file"; fi
+    done
+    find "$root" -xdev -depth -delete
+    systemctl daemon-reload
+}
+main() {
+    case ${1:-} in
+        check) check; return ;;
+        read) reading; return ;;
+    esac
+    [[ $EUID == 0 ]] || fail 'Requires root'
+    umask 022
+    case ${1:-} in
+        install) install_driver ;;
+        start) load_config; start ;;
+        stop) if [[ -d /sys/module/$module ]]; then rmmod "$module"; fi ;;
+        status) load_config; run_dkms status; systemctl is-enabled "$name.service"; reading ;;
+        uninstall) remove_driver ;;
+        *) fail 'Usage: w510-tsensor check|install|start|stop|status|read|uninstall' ;;
+    esac
+}
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

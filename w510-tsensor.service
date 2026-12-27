@@ -1,0 +1,17 @@
+[Unit]
+Description=Huawei W510 CPU temperature (DKMS)
+After=local-fs.target
+RequiresMountsFor=/var/lib/w510-tsensor /usr/local /lib/modules
+ConditionKernelCommandLine=!w510_tsensor.disable=1
+ConditionPathExists=!/var/lib/w510-tsensor/load-pending
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0022
+TimeoutStartSec=10min
+ExecStart=/usr/local/sbin/w510-tsensor start
+ExecStop=/usr/local/sbin/w510-tsensor stop
+
+[Install]
+WantedBy=multi-user.target

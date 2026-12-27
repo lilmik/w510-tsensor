@@ -1,0 +1,14 @@
+*.o
+*.ko*
+*.mod
+*.mod.c
+*.cmd
+Module.symvers
+modules.order
+.tmp_versions/
+*.log
+*.tar.gz
+*.deb
+*.bin
+*.aml
+*.zip
