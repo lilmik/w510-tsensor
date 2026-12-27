@@ -3,7 +3,8 @@
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 name=w510-tsensor
-version=0.2.0
+version=0.3.0
+packaged=0
 module=w510_tsensor
 root=/var/lib/$name
 kernel=$(uname -r)
@@ -21,6 +22,11 @@ check_board() {
 }
 detect_mode() {
     local p
+    # Deepin's apt adapter can present a writable /usr during package setup.
+    if [[ -e /run/ostree-booted || -e /run/deepin-immutable-booted-status.list ]]; then
+        echo private
+        return
+    fi
     for p in /usr/src /var/lib/dkms "/lib/modules/$kernel"; do
         if findmnt -T "$p" -no VFS-OPTIONS | grep -Eq '(^|,)ro(,|$)'; then
             echo private
@@ -32,9 +38,11 @@ detect_mode() {
 configure() {
     opts=()
     if [[ $mode == private ]]; then
-        source_dir=$root/src/$name-$version
+        local sources=$root/src
+        if ((packaged)); then sources=/usr/src; fi
+        source_dir=$sources/$name-$version
         tree=$root/state
-        opts=(--sourcetree "$root/src" --dkmstree "$tree" --installtree "$root/modules"
+        opts=(--sourcetree "$sources" --dkmstree "$tree" --installtree "$root/modules"
               --kernelsourcedir "/lib/modules/$kernel/build")
     elif [[ $mode == system ]]; then
         source_dir=/usr/src/$name-$version
@@ -129,7 +137,12 @@ check() {
     [[ -f /lib/modules/$kernel/build/Makefile ]] || fail "Missing linux-headers-$kernel"
     echo "Board OK. Kernel $kernel. DKMS mode: $(detect_mode)"
 }
+check_standalone() {
+    [[ $packaged == 0 && ! -f $root/deb && ! -e /usr/lib/systemd/system/$name.service ]] ||
+        fail 'Managed by APT. Use apt install or apt purge w510-tsensor-dkms.'
+}
 install_driver() {
+    check_standalone
     check
     local base
     base=$(dirname "$(realpath "$0")")
@@ -162,6 +175,7 @@ load_config() {
     configure
 }
 remove_driver() {
+    check_standalone
     load_config
     if [[ -f $unit ]]; then
         systemctl disable --now "$name.service"
@@ -181,6 +195,41 @@ remove_driver() {
     find "$root" -xdev -depth -delete
     systemctl daemon-reload
 }
+package_setup() {
+    ((packaged)) || fail 'Use the Debian package'
+    check_board
+    install -d -m 0755 "$root"
+    mode=$(detect_mode)
+    configure
+    printf '%s\n' "$version" > "$root/deb"
+    printf '%s\n' "$version" > "$root/version"
+    printf '%s\n' "$mode" > "$root/mode"
+    if [[ -f /lib/modules/$kernel/build/Makefile ]]; then
+        build
+    else
+        echo "Install linux-headers-$kernel and restart $name.service" >&2
+        if [[ $mode == system && ! -e $tree/$name/$version/source ]]; then
+            run_dkms add -k "$kernel"
+        fi
+    fi
+}
+package_cleanup() {
+    ((packaged)) || fail 'Use the Debian package'
+    [[ -f $root/deb ]] || return 0
+    load_config
+    if [[ -e $tree/$name/$version/source ]]; then
+        run_dkms remove --all
+    fi
+    # Only delete the isolated cache created by this driver.
+    if [[ $mode == private ]]; then
+        for dir in "$root/state" "$root/modules"; do
+            if [[ -d $dir && ! -L $dir ]]; then find "$dir" -xdev -depth -delete; fi
+        done
+    fi
+    for file in mode version deb; do
+        if [[ -f $root/$file ]]; then unlink "$root/$file"; fi
+    done
+}
 main() {
     case ${1:-} in
         check) check; return ;;
@@ -189,10 +238,12 @@ main() {
     [[ $EUID == 0 ]] || fail 'Requires root'
     umask 022
     case ${1:-} in
+        package-setup) package_setup ;;
+        package-cleanup) package_cleanup ;;
         install) install_driver ;;
         start) load_config; start ;;
         stop) if [[ -d /sys/module/$module ]]; then rmmod "$module"; fi ;;
-        status) load_config; run_dkms status; systemctl is-enabled "$name.service"; reading ;;
+        status) load_config; run_dkms status; systemctl is-enabled "$name.service" || :; reading ;;
         uninstall) remove_driver ;;
         *) fail 'Usage: w510-tsensor check|install|start|stop|status|read|uninstall' ;;
     esac

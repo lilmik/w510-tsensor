@@ -103,4 +103,4 @@ module_init(hip08_init);
 module_exit(hip08_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Experimental W510 HIP08 read-only CPU temperature");
-MODULE_VERSION("0.2.0");
+MODULE_VERSION("0.3.0");

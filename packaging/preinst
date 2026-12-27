@@ -1,0 +1,16 @@
+#!/bin/bash
+set -eu
+if [[ $1 == install || $1 == upgrade ]]; then
+    check_board
+    for path in /usr/local/sbin/w510-tsensor /etc/systemd/system/w510-tsensor.service; do
+        if [[ ( -e $path || -L $path ) && $(readlink "$path" || :) != /dev/null ]]; then
+            echo "Conflict: $path. For a script install, first run sudo /usr/local/sbin/w510-tsensor uninstall" >&2
+            exit 1
+        fi
+    done
+    state=/var/lib/w510-tsensor
+    if [[ -e $state/mode && ! -f $state/deb ]]; then
+        echo 'Existing standalone installation. Uninstall it before using the .deb.' >&2
+        exit 1
+    fi
+fi

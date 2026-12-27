@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+unit=w510-tsensor.service
+if [ "$1" = remove ]; then
+    deb-systemd-helper mask "$unit" >/dev/null
+fi
+if [ "$1" = purge ]; then
+    deb-systemd-helper purge "$unit" >/dev/null
+    deb-systemd-helper unmask "$unit" >/dev/null
+    if [ -f /var/lib/w510-tsensor/load-pending ]; then unlink /var/lib/w510-tsensor/load-pending; fi
+    rmdir --ignore-fail-on-non-empty /var/lib/w510-tsensor 2>/dev/null || true
+fi
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+fi

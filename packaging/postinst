@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+unit=w510-tsensor.service
+case "$1" in
+    configure|abort-upgrade|abort-remove|abort-deconfigure)
+        /usr/bin/w510-tsensor package-setup
+        deb-systemd-helper unmask "$unit" >/dev/null
+        if deb-systemd-helper --quiet was-enabled "$unit"; then
+            deb-systemd-helper enable "$unit" >/dev/null
+        else
+            deb-systemd-helper update-state "$unit" >/dev/null
+        fi
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+            if [ -f "/lib/modules/$(uname -r)/build/Makefile" ]; then
+                deb-systemd-invoke restart "$unit" || echo 'Check journalctl -u w510-tsensor.service for startup errors.' >&2
+            fi
+        fi
+        ;;
+esac

@@ -4,13 +4,51 @@
 
 ## 适用范围
 
-仅在 HUAWEIPGU-WBY0、主板 HUAWEIPGU-WBY0-PCB、产品版本 D1070、BIOS 1.11、MIDR 0x481fd010 的组合上启用。已在 Deepin 25 ARM64 的 6.18.48-arm64-desktop-rolling 上验证。6.18.36 和 6.6.159 通过隔离 DKMS 构建。其他内核和发行版需要另行验证。
+仅在 HUAWEIPGU-WBY0、主板 HUAWEIPGU-WBY0-PCB、产品版本 D1070、BIOS 1.11、MIDR 0x481fd010 的组合上启用。驱动核心和脚本版开机加载已在 Deepin 25 ARM64 的 6.18.48-arm64-desktop-rolling 上验证。6.18.36 和 6.6.159 通过隔离 DKMS 构建。其他内核和发行版需要另行验证。
 
 **硬件风险**  该驱动读取固定的 MMIO 地址，由固件初始化硬件。不同硬件或固件可能限制访问，引发 ARM SError 或重启。请保留机型检查，首次安装前保存工作。安装会立即启用读取。驱动不写寄存器、不控制风扇、不设置过热保护阈值，不能作为安全保护装置。
 
-## 安装
+## 用 APT 安装（推荐）
 
-需要 systemd、DKMS 3、kmod、util-linux、GCC、make 和当前内核的开发头文件。安装新内核时也应安装匹配的头文件。若 Secure Boot 强制模块签名，需使用系统认可的签名密钥。
+从 [GitHub Releases](https://github.com/lilmik/w510-tsensor/releases/latest) 下载 [ARM64 安装包](https://github.com/lilmik/w510-tsensor/releases/download/v0.3.0/w510-tsensor-dkms_0.3.0-1_arm64.deb) 和 [SHA-256 校验文件](https://github.com/lilmik/w510-tsensor/releases/download/v0.3.0/w510-tsensor-dkms_0.3.0-1_arm64.deb.sha256)。在下载目录打开终端。安装包包含驱动源码，APT 会处理 DKMS 3、GCC、make、kmod 等依赖。需要 systemd 和与当前内核匹配的头文件。
+
+```bash
+sha256sum -c w510-tsensor-dkms_0.3.0-1_arm64.deb.sha256
+test -f "/lib/modules/$(uname -r)/build/Makefile" || sudo apt install "linux-headers-$(uname -r)"
+```
+
+**从 v0.2.0 脚本版迁移**　如果已用旧脚本安装，先完成上面的校验并确保头文件可用，再运行以下命令。卸载会暂时停止测温。全新安装、升级已有 DEB 包请跳过这一步。安装包检测到旧脚本时会拒绝覆盖。
+
+```bash
+sudo /usr/local/sbin/w510-tsensor uninstall
+```
+
+**安装并验证**
+
+```bash
+sudo apt install ./w510-tsensor-dkms_0.3.0-1_arm64.deb
+w510-tsensor read
+sudo w510-tsensor status
+```
+
+安装时默认启用服务。如果 Deepin 的不可变系统提示重启后生效，请按系统提示重启再验证。如果启用了强制模块签名，请确保系统信任 DKMS 签名密钥。重开 btop，CPU Sensor 设为 Auto，或选 w510_cpu/Package id 0。
+
+### 用 APT 管理
+
+| 操作 | 命令 |
+|---|---|
+| 查看安装版本 | `dpkg-query -W w510-tsensor-dkms` |
+| 查看软件包文件 | `dpkg -L w510-tsensor-dkms` |
+| 开启服务和开机启动 | `sudo systemctl enable --now w510-tsensor.service` |
+| 停止并禁用 | `sudo systemctl disable --now w510-tsensor.service` |
+| 卸载 | `sudo apt remove w510-tsensor-dkms` |
+| 彻底清理 | `sudo apt purge w510-tsensor-dkms` |
+
+升级驱动时，下载并校验新版 DEB，再运行 `sudo apt install ./新版文件名.deb`，无需先卸载旧 DEB。软件包升级保留手动禁用的服务状态。GitHub Releases 分发本地包，未添加 APT 软件源。内核升级后的 DKMS 自动编译与驱动新版本下载是两项独立操作。
+
+### 从源码安装（可选）
+
+与 DEB 二选一。源码方式需自行安装 DKMS 3 和构建依赖。
 
 ```bash
 git clone https://github.com/lilmik/w510-tsensor.git
@@ -19,14 +57,7 @@ cd w510-tsensor
 sudo ./w510-tsensor install
 ```
 
-check 只检查机型、工具和头文件。安装会编译、加载、验证温度，然后启用开机启动。可识别并替换早期的特定 0.1.0 测试模块。遇到未知的同名模块时先确认其来源。已经运行的 btop 需要重新打开，CPU Sensor 设为 Auto 或选择 w510_cpu/Package id 0。
-
-```bash
-/usr/local/sbin/w510-tsensor read
-sudo /usr/local/sbin/w510-tsensor status
-systemctl is-enabled w510-tsensor.service
-systemctl is-active w510-tsensor.service
-```
+脚本版使用 `/usr/local/sbin/w510-tsensor`，卸载命令为 `sudo /usr/local/sbin/w510-tsensor uninstall`。DEB 版使用 `/usr/bin/w510-tsensor`，请通过 APT 卸载。
 
 服务采用 Type=oneshot，成功后显示 active (exited)。hwmon 名称为 w510_cpu，temp1_label 为 Package id 0，temp1_input 单位为毫摄氏度。48000 表示 48°C。hwmon 编号可能随启动顺序变化。
 
@@ -36,17 +67,16 @@ systemctl is-active w510-tsensor.service
 - 可写系统使用 /usr/src 和系统 DKMS，AUTOINSTALL=yes。内核包的 DKMS 钩子负责安装新模块。启动时若缺少当前内核模块，服务会补做 dkms install。
 - 模块默认关闭物理访问，服务显式传入 allow_mmio=1。不会修改 GRUB、重新挂载 /usr 或捆绑固件。
 
-新内核缺少头文件时，安装匹配的 linux-headers 后运行 sudo systemctl restart w510-tsensor。若安装阶段失败，在排除原因后重新运行安装命令。更新驱动版本时先卸载旧版，再安装新版。
+新内核缺少头文件时，安装匹配的 linux-headers 后运行 sudo systemctl restart w510-tsensor。若 DEB 配置阶段因缺少构建依赖而失败，补齐依赖后执行 `sudo dpkg --configure w510-tsensor-dkms`。
 
-## 故障恢复与卸载
+## 故障恢复
 
 ```bash
 journalctl -b -u w510-tsensor.service --no-pager
-sudo systemctl disable --now w510-tsensor.service
-sudo /usr/local/sbin/w510-tsensor uninstall
+systemctl status w510-tsensor.service
 ```
 
-第二条仅禁用开机加载并停止驱动，第三条移除服务、管理脚本和驱动专用文件。若系统启动异常，可在 GRUB 临时加内核参数 w510_tsensor.disable=1 跳过服务。若加载途中断电或崩溃，/var/lib/w510-tsensor/load-pending 会阻止下一次自动访问。先排查原因，确认可安全重试后再移除此标记并重启服务。
+若系统启动异常，可在 GRUB 临时加内核参数 w510_tsensor.disable=1 跳过服务。若加载途中断电或崩溃，/var/lib/w510-tsensor/load-pending 会阻止下一次自动访问。先排查原因，确认可安全重试后再移除此标记并重启服务。
 
 ## 原理与测试
 
@@ -60,3 +90,10 @@ bash tests/dkms.sh "$(uname -r)"
 ```
 
 本仓库只发布源码、服务、测试与说明，不包含 BIOS、设备转储或预编译内核模块。
+
+
+## 维护 DEB 包
+
+在仓库根目录运行 `./packaging/build-deb.sh`，生成 `dist/` 下的 ARM64 DEB 及 SHA-256 文件。只修改打包逻辑时可用 `./packaging/build-deb.sh 2` 递增 Debian 修订号。构建使用 dpkg-deb，无需 root。
+
+在匹配的 W510 上以普通用户运行 `bash tests/deb.sh`。需安装 bubblewrap、DKMS 和对应的内核头文件，并允许用户命名空间。测试隔离了 dpkg 数据库和系统目录，覆盖旧版冲突、两种 DKMS 模式、升级保留禁用状态、移除与清理。测试不会启动宿主服务或加载内核模块。
